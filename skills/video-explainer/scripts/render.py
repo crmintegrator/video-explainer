@@ -8,7 +8,7 @@ a final render replaces every earlier version, and later drafts leave it alone."
 import argparse, glob, math, os, re, shutil, subprocess, sys, tempfile
 
 from build import build
-from common import FPS, die, hf_cmd, hf_env, parse_script, project_paths, resolve_aspect, run
+from common import FPS, die, hf_cmd, hf_env, nvidia_gpu, parse_script, project_paths, resolve_aspect, run
 
 
 def hyperframes(*args, allow_fail=False):
@@ -112,7 +112,8 @@ def main():
     with tempfile.TemporaryDirectory() as tmp:
         silent = os.path.join(tmp, "video.mp4")
         rendered = False
-        if sys.platform == "darwin":
+        # GPU encoding (NVENC on NVIDIA); falls back to CPU encoding below if HyperFrames rejects it.
+        if sys.platform == "darwin" or nvidia_gpu():
             p = hyperframes("render", hf, "-o", silent, "--quality", quality, "--gpu", allow_fail=True)
             rendered = (p.returncode == 0 and os.path.isfile(silent))
         if not rendered:

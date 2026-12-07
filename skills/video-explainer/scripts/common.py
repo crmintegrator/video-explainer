@@ -27,8 +27,31 @@ def hf_cmd(*args):
     return ([_HF_BIN, *args] if _HF_BIN else ["npx", "-y", HF, *args])
 
 
+NVIDIA_EGL_VENDOR = "/usr/share/glvnd/egl_vendor.d/10_nvidia.json"
+_NVIDIA = None
+
+
+def nvidia_gpu():
+    """True on Linux when the NVIDIA driver is installed and answering (its EGL vendor file exists and nvidia-smi works)."""
+    global _NVIDIA
+    if _NVIDIA is None:
+        _NVIDIA = False
+        if sys.platform.startswith("linux") and os.environ.get("VIDEO_EXPLAINER_GPU", "nvidia") != "default" \
+                and os.path.isfile(NVIDIA_EGL_VENDOR):
+            try:
+                _NVIDIA = subprocess.run(["nvidia-smi", "-L"], capture_output=True, timeout=10).returncode == 0
+            except (OSError, subprocess.TimeoutExpired):
+                _NVIDIA = False
+    return _NVIDIA
+
+
 def hf_env(extra=None):
     env = dict(os.environ, NO_UPDATE_NOTIFIER="1", npm_config_update_notifier="false")
+    # Pin headless Chrome's EGL to the NVIDIA driver. Why: on a Linux box with an Intel and an NVIDIA card,
+    # EGL picks Intel (Mesa) by default, so frame capture ran on the Intel card; on NVIDIA it was ~5x faster
+    # with the same picture (lars-workstation, 2026-12-07). Opt out with VIDEO_EXPLAINER_GPU=default.
+    if nvidia_gpu() and "__EGL_VENDOR_LIBRARY_FILENAMES" not in os.environ:
+        env["__EGL_VENDOR_LIBRARY_FILENAMES"] = NVIDIA_EGL_VENDOR
     if extra:
         env.update(extra)
     return env
