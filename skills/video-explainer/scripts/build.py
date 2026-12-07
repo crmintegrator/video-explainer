@@ -227,6 +227,34 @@ def mix_audio(narration_wav, has_voice, music, level_db, duration, out_wav, lift
     )
     if p.returncode:
         die("could not write the audio mix")
+    if has_voice or music:
+        true_peak_limit(out_wav)
+
+
+TRUE_PEAK_DB = -2.0   # QA allows -1.0 dBFS true peak; 1 dB headroom covers AAC encoding overshoot
+
+
+def true_peak_limit(wav, target_lufs=-14.0, tp=TRUE_PEAK_DB):
+    """Keep the mix's TRUE (inter-sample) peak below tp while holding loudness, via ffmpeg loudnorm in two passes.
+
+    Why: the mixer only soft-clips individual samples at -1.5 dBFS. Crisp cloud voices (ElevenLabs) overshoot
+    between samples, and AAC encoding made a -2.3 dBFS sample peak into +1.9 dBFS true peak in the MP4, failing QA.
+    loudnorm measures true peak at 4x oversampling and applies linear gain, or its limiter when gain alone can't."""
+    probe = subprocess.run(
+        ["ffmpeg", "-hide_banner", "-i", wav, "-af", f"loudnorm=I={target_lufs}:TP={tp}:LRA=20:print_format=json",
+         "-f", "null", "-"], capture_output=True, text=True)
+    m = re.search(r"\{[^{}]*\"input_tp\"[^{}]*\}", probe.stderr, re.S)
+    if not m:
+        return
+    meas = json.loads(m.group(0))
+    if float(meas["input_tp"]) <= tp:
+        return
+    tmp = wav + ".tp.wav"
+    af = (f"loudnorm=I={target_lufs}:TP={tp}:LRA=20:linear=true:measured_I={meas['input_i']}:measured_TP={meas['input_tp']}"
+          f":measured_LRA={meas['input_lra']}:measured_thresh={meas['input_thresh']}:offset={meas['target_offset']},aresample={SR}")
+    r = subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", wav, "-af", af, "-ac", "2", "-c:a", "pcm_f32le", tmp], capture_output=True)
+    if r.returncode == 0 and os.path.isfile(tmp):
+        os.replace(tmp, wav)
 
 
 def _copy_dir_contents(src_dir, dst_dir):

@@ -127,5 +127,25 @@ class TestPronunciationAndSnap(unittest.TestCase):
         self.assertAlmostEqual(out[-1]["end"], 1.1, places=3)
 
 
+class TestTruePeakLimit(unittest.TestCase):
+    def test_intersample_overshoot_is_limited(self):
+        import re, build, numpy as np
+        sr = 48000
+        rng = np.random.default_rng(7)
+        # Broadband noise, made loud and soft-clipped at -1.5 dBFS exactly as mix_audio does: sample peaks stay
+        # at the ceiling while the true (inter-sample) peak overshoots, which is what failed QA with ElevenLabs.
+        ceiling = 10 ** (-1.5 / 20)
+        x = rng.standard_normal(sr * 4) * 0.6
+        x = np.tanh(x / ceiling) * ceiling
+        with tempfile.TemporaryDirectory() as d:
+            wav = os.path.join(d, "mix.wav")
+            subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ar", str(sr), "-ac", "1", "-i", "-", "-ac", "2", wav],
+                           input=x.astype(np.float32).tobytes(), check=True)
+            build.true_peak_limit(wav)
+            err = subprocess.run(["ffmpeg", "-i", wav, "-af", "ebur128=peak=true", "-f", "null", "-"], capture_output=True, text=True).stderr
+            tp = float(re.findall(r"Peak:\s+(-?[\d.]+)\s+dBFS", err)[-1])
+            self.assertLessEqual(tp, build.TRUE_PEAK_DB + 0.3)
+
+
 if __name__ == "__main__":
     unittest.main()
