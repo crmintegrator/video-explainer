@@ -11,6 +11,14 @@ from build import build
 from common import FPS, die, hf_cmd, hf_env, nvidia_gpu, parse_script, project_paths, resolve_aspect, run
 
 
+def encoded_true_peak(path):
+    """True peak (dBFS) of a file's audio, as qa.py measures it (ffmpeg ebur128)."""
+    err = subprocess.run(["ffmpeg", "-i", path, "-af", "ebur128=peak=true", "-f", "null", "-"],
+                         capture_output=True, text=True).stderr
+    vals = re.findall(r"Peak:\s+(-?inf|-?[\d.]+)\s+dBFS", err, re.I)
+    return float("-inf") if (not vals or vals[-1].lower() == "-inf") else float(vals[-1])
+
+
 def hyperframes(*args, allow_fail=False):
     p = subprocess.run(hf_cmd(*args), capture_output=True, text=True, env=hf_env())
     if p.returncode and not allow_fail:
@@ -119,11 +127,17 @@ def main():
         if not rendered:
             hyperframes("render", hf, "-o", silent, "--quality", quality)
         out = next_version(paths["renders"], os.path.basename(paths["root"]))
-        run([
-            "ffmpeg", "-v", "error", "-y", "-i", silent, "-i", mix, "-map", "0:v", "-map", "1:a",
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "256k", "-frames:v", str(round(dur * FPS)),
-            "-t", f"{dur:.6f}", "-movflags", "+faststart", out,
-        ])
+        # 320 kbps, not 256: ffmpeg's native AAC encoder at 256k turned a -1.9 dBTP mix into a +2.2 dBTP spike on
+        # an ElevenLabs narration (deterministic, one transient), failing QA's peak check. If the encoded file
+        # still overshoots, re-encode once with an 18 kHz cutoff, which removed the spike in testing.
+        for extra in ([], ["-cutoff", "18000"]):
+            run([
+                "ffmpeg", "-v", "error", "-y", "-i", silent, "-i", mix, "-map", "0:v", "-map", "1:a",
+                "-c:v", "copy", "-c:a", "aac", "-b:a", "320k", *extra, "-frames:v", str(round(dur * FPS)),
+                "-t", f"{dur:.6f}", "-movflags", "+faststart", out,
+            ])
+            if encoded_true_peak(out) <= -1.2:
+                break
 
     if a.share:
         share = os.path.join(paths["renders"], "share", os.path.basename(out))
