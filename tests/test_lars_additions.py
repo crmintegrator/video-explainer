@@ -90,5 +90,42 @@ class TestNvidiaEnv(unittest.TestCase):
         common._NVIDIA = None
 
 
+class TestPronunciationAndSnap(unittest.TestCase):
+    def test_tts_text_whole_words_only(self):
+        pr = [("OverSight", "oversight")]
+        self.assertEqual(common.tts_text("Det er OverSight.", pr), "Det er oversight.")
+        self.assertEqual(common.tts_text("OverSighted OverSight", pr), "OverSighted oversight")
+        self.assertEqual(common.tts_text("no change", []), "no change")
+
+    def test_parse_pronunciation_section(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = os.path.join(d, "script.md")
+            open(p, "w").write("# t\n\nMode: motion\nVoice: none\n\n## Narration\n- s01: Hej OverSight.\n\n"
+                               "## Scenes\n| id | start | end | visual |\n|---|---|---|---|\n| s01 | 0 | 2 | title: Hej |\n\n"
+                               "## Pronunciation\n- OverSight -> oversight\n")
+            self.assertEqual(common.parse_script(p)["pronounce"], [("OverSight", "oversight")])
+
+    def test_snap_keeps_script_text_and_asr_timing(self):
+        asr = [{"text": "Hvem", "start": 0.0, "end": 0.3}, {"text": "sidder", "start": 0.31, "end": 0.7},
+               {"text": "med", "start": 0.71, "end": 0.85}, {"text": "IRP-systemet", "start": 0.87, "end": 1.8},
+               {"text": "nu,", "start": 1.91, "end": 2.1}]
+        out = common.snap_words_to_script(asr, "Hvem sidder med ERP-systemet nu?")
+        self.assertEqual([w["text"] for w in out], ["Hvem", "sidder", "med", "ERP-systemet", "nu?"])
+        self.assertEqual((out[3]["start"], out[3]["end"]), (0.87, 1.8))   # misheard word keeps its timing
+
+    def test_snap_split_merge_and_dash(self):
+        asr = [{"text": "en", "start": 1.0, "end": 1.2}, {"text": "afvi", "start": 1.2, "end": 1.5},
+               {"text": "velse", "start": 1.5, "end": 1.9}, {"text": "ikke", "start": 2.2, "end": 2.4}]
+        out = common.snap_words_to_script(asr, "én afvigelse – ikke")
+        self.assertEqual([w["text"] for w in out], ["én", "afvigelse", "ikke"])   # dash dropped, fragments merged
+        self.assertAlmostEqual(out[1]["end"], 1.9, places=3)
+        self.assertTrue(all(b["start"] >= a["end"] for a, b in zip(out, out[1:])))
+
+    def test_snap_without_asr_spreads_over_span(self):
+        out = common.snap_words_to_script([], "Det er OverSight.", (0.1, 1.1))
+        self.assertEqual([w["text"] for w in out], ["Det", "er", "OverSight."])
+        self.assertAlmostEqual(out[-1]["end"], 1.1, places=3)
+
+
 if __name__ == "__main__":
     unittest.main()

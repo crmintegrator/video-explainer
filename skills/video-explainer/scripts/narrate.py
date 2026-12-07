@@ -13,7 +13,7 @@ Timing settings (any voiced mode):
 import argparse, base64, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile, urllib.error, urllib.request, wave
 
 import numpy as np
-from common import (FPS, SETTINGS_ENV, captions_enabled, die, elevenlabs_key, energy_db, frames, hf_cmd, hf_env,
+from common import (FPS, SETTINGS_ENV, captions_enabled, die, elevenlabs_key, energy_db, frames, hf_cmd, hf_env, snap_words_to_script, tts_text,
                     parse_json_output, parse_script, probe, project_paths, read_wav_mono, resolve_voice,
                     run, setting, settings_key, silence_threshold, validate_scenes)
 
@@ -400,8 +400,10 @@ def main():
         is_last = idx == n_scenes - 1
         if text:
             tail_s = end_hold if is_last else 0.26 + scene_pause
+            say = tts_text(text, script.get("pronounce"))
             sig = json.dumps([mode, voice_val, speed, style_prompt if mode == "gemini" else "", model if mode in ("gemini", "elevenlabs") else "", is_last, text]
-                             + ([round(tail_s, 3)] if (scene_pause or end_hold != 0.45) else []))
+                             + ([round(tail_s, 3)] if (scene_pause or end_hold != 0.45) else [])
+                             + ([say] if say != text else []))
             h = hashlib.sha256(sig.encode()).hexdigest()[:16]
             c_wav = os.path.join(cache_dir, f"{sid}-{h}.wav")
             c_words = os.path.join(cache_dir, f"{sid}-{h}.words.json")
@@ -409,11 +411,11 @@ def main():
                 with tempfile.TemporaryDirectory() as tmp:
                     raw = os.path.join(tmp, "raw.wav")
                     if mode == "kokoro":
-                        synth_kokoro(text, voice_val, speed, raw)
+                        synth_kokoro(say, voice_val, speed, raw)
                     elif mode == "elevenlabs":
-                        synth_elevenlabs(text, voice_val, model, speed, raw)
+                        synth_elevenlabs(say, voice_val, model, speed, raw)
                     else:
-                        synth_gemini(text, voice_val, model, style_prompt, raw)
+                        synth_gemini(say, voice_val, model, style_prompt, raw)
                     trim_and_pad_scene(raw, c_wav, is_last=is_last, tail_s=tail_s)
             pcm, _ = read_wav_mono(c_wav)
             dur = len(pcm) / SR
@@ -461,10 +463,16 @@ def main():
         _, c_wav, c_words = need_align[0]
         json.dump(align_words(c_wav), open(c_words, "w", encoding="utf-8"), indent=1)
 
+    # Captions and word cues use the script's words, timed by the recognizer (see snap_words_to_script).
+    # "Caption source: asr" keeps the recognizer's own text, as upstream did.
+    snap = (setting(script, "caption source", "script") or "script").strip().lower() != "asr"
     all_words = []
-    for t0, _, c_words in scene_meta:
+    for (t0, t1, c_words), sc in zip(scene_meta, script["scenes"]):
         if c_words and os.path.isfile(c_words):
-            for k, w in enumerate(json.load(open(c_words, encoding="utf-8"))):
+            scene_words = json.load(open(c_words, encoding="utf-8"))
+            if snap:
+                scene_words = snap_words_to_script(scene_words, script["narration"].get(sc["id"], ""), (0.08, t1 - t0))
+            for k, w in enumerate(scene_words):
                 prev = all_words[-1] if all_words else None
                 if k == 0 and prev and prev["text"] == w["text"] and w["start"] + t0 - prev["end"] < 0.05:
                     continue  # a boundary word cached in both adjacent scenes

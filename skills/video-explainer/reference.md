@@ -93,6 +93,8 @@ Sound effects: on
 - `Voice`: `kokoro[:voice_id]` (`af_heart`, `af_nova`, `am_adam`, `bf_emma`, `bm_george`, etc.), `gemini[:VoiceName]` (`Kore`, `Puck`, `Charon`; optional `Voice style:` and `Voice model:`), `<audio_path>`, or `none`.
 - `Voice: elevenlabs[:voice_id]`: ElevenLabs cloud TTS. Needs `ELEVENLABS_API_KEY` in env or `~/.config/video-explainer/.env`. `Voice model:` defaults to `eleven_multilingual_v2` (also speaks Danish); `Voice speed:` 0.7–1.2.
 - `Scene pause: <seconds>`: silence after every scene except the last, so visuals can breathe and a video reaches its target length without padding words (default `0`).
+- `## Pronunciation` section (`- OverSight -> oversight`): whole-word replacements applied only to the text sent to the TTS voice, so a brand spelled one way in captions/visuals is spoken naturally.
+- `Caption source: script | asr`: captions and word cues use the script's own words, timed by the recognizer (default `script`, which fixes misheard Danish or brand words); `asr` keeps the recognizer's text as upstream did.
 - `End hold: <seconds>`: silence after the last word, e.g. `3` to leave room for a logo / call-to-action end card (default `0.45`).
 - `Captions`: `auto` (`on` when voiced, `off` when `Voice: none`), `on`, or `off`.
 - `Music`: `synth[:cosmic|warm|minimal]`, `<audio_path>`, or `none`. `Music level`: `-19` default when voiced, `-14` LUFS unvoiced. `Music lift`: `start-end` ranges (`+9 dB`).

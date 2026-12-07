@@ -439,10 +439,11 @@ def parse_visual(v, line_no):
 
 
 def parse_script(path):
-    """Parse script.md into {settings, narration, scenes, fixes, emphasis, sounds}. Fails loudly with line numbers."""
+    """Parse script.md into {settings, narration, scenes, fixes, emphasis, sounds, pronounce}. Fails loudly with line numbers."""
     if not os.path.isfile(path):
         die(f"{path} not found")
     settings, narration, scenes, fixes, emphasis, sounds = {}, {}, [], [], [], []
+    pronounce = []
     section, header = None, None
     with open(path, encoding="utf-8") as fh:
         for i, raw in enumerate(fh, 1):
@@ -497,6 +498,10 @@ def parse_script(path):
                 m = re.match(r"-\s*(.+?)\s*->\s*(.+)$", s)
                 if m:
                     fixes.append((m.group(1), m.group(2)))
+            elif section.startswith("pronunciation") or section.startswith("pronounce"):
+                m = re.match(r"-\s*(.+?)\s*->\s*(.+)$", s)
+                if m:
+                    pronounce.append((m.group(1), m.group(2)))
             elif section.startswith("emphasis"):
                 m = re.match(r"-\s*(.+)$", s)
                 if m:
@@ -514,6 +519,7 @@ def parse_script(path):
         "fixes": fixes,
         "emphasis": emphasis,
         "sounds": sounds,
+        "pronounce": pronounce,
     }
     parsed["mode"] = resolve_mode(parsed)
     parsed["audience"] = resolve_audience(parsed)
@@ -649,3 +655,66 @@ def validate_scenes(script_data, project, duration=None):
             die(f"script.md line {last['line']}: last scene ends at {last['end']} but narration is {duration:.2f}s")
         last["end"] = duration
     return scenes
+
+
+def tts_text(text, pronounce):
+    """Apply '## Pronunciation' replacements (whole words, case-sensitive) to the text sent to the TTS voice only.
+    Why: a brand spelled OverSight in captions and visuals must reach the voice as 'oversight', or the voice
+    stresses the last syllable. Captions keep the script's spelling because they are snapped to the script."""
+    for wrong, right in pronounce or []:
+        text = re.sub(r"(?<!\w)" + re.escape(wrong) + r"(?!\w)", right, text)
+    return text
+
+
+def _norm_token(t):
+    return re.sub(r"[\W_]+", "", t.lower())
+
+
+def snap_words_to_script(asr_words, script_text, span=None):
+    """Return word timings whose text is the script's own words, timed by the aligned ASR words.
+
+    Why: the speech recognizer mishears non-English or brand words ("afvivelse", "IRP-systemet", "oversite"), and
+    captions plus word cues were built from its text. The TTS read exactly the script, so the script is the true
+    text and the recognizer is only needed for timing. Unmatched stretches spread the script words over the time
+    span of the misheard words, by character length. asr_words: [{text,start,end}] relative to the scene."""
+    import difflib
+    toks = [t for t in script_text.split() if re.search(r"\w", t)]
+    if not toks:
+        return []
+    if not asr_words:
+        t0, t1 = span or (0.0, max(0.5, 0.4 * len(toks)))
+        return _spread(toks, t0, t1)
+    a = [_norm_token(w["text"]) for w in asr_words]
+    b = [_norm_token(t) for t in toks]
+    out = []
+    sm = difflib.SequenceMatcher(None, a, b, autojunk=False)
+    for op, i1, i2, j1, j2 in sm.get_opcodes():
+        if op == "equal":
+            for k in range(i2 - i1):
+                w = asr_words[i1 + k]
+                out.append({"text": toks[j1 + k], "start": w["start"], "end": w["end"]})
+        elif op == "replace":
+            out.extend(_spread(toks[j1:j2], asr_words[i1]["start"], asr_words[i2 - 1]["end"]))
+        elif op == "insert":
+            lo = asr_words[i1 - 1]["end"] if i1 > 0 else max(0.0, asr_words[0]["start"] - 0.3)
+            hi = asr_words[i1]["start"] if i1 < len(asr_words) else asr_words[-1]["end"] + 0.3
+            if hi - lo < 0.12 * (j2 - j1):
+                hi = lo + 0.12 * (j2 - j1)
+            out.extend(_spread(toks[j1:j2], lo, hi))
+        # "delete": recognizer-only words (noise, split fragments) are dropped
+    for k in range(1, len(out)):   # keep times monotonic after spreading
+        if out[k]["start"] < out[k - 1]["end"]:
+            out[k]["start"] = out[k - 1]["end"]
+        if out[k]["end"] < out[k]["start"] + 0.04:
+            out[k]["end"] = round(out[k]["start"] + 0.04, 3)
+    return [{"text": w["text"], "start": round(w["start"], 3), "end": round(w["end"], 3)} for w in out]
+
+
+def _spread(toks, t0, t1):
+    weights = [max(1, len(_norm_token(t))) for t in toks]
+    total, cur, res = float(sum(weights)), t0, []
+    for t, wgt in zip(toks, weights):
+        d = (t1 - t0) * wgt / total
+        res.append({"text": t, "start": cur, "end": cur + d})
+        cur += d
+    return res
