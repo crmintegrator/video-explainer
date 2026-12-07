@@ -91,6 +91,9 @@ Sound effects: on
 - `Max duration`: seconds (`120` default).
 - `Style`: `default`, `paper`, `blueprint`, or path to a `.json` file.
 - `Voice`: `kokoro[:voice_id]` (`af_heart`, `af_nova`, `am_adam`, `bf_emma`, `bm_george`, etc.), `gemini[:VoiceName]` (`Kore`, `Puck`, `Charon`; optional `Voice style:` and `Voice model:`), `<audio_path>`, or `none`.
+- `Voice: elevenlabs[:voice_id]`: ElevenLabs cloud TTS. Needs `ELEVENLABS_API_KEY` in env or `~/.config/video-explainer/.env`. `Voice model:` defaults to `eleven_multilingual_v2` (also speaks Danish); `Voice speed:` 0.7–1.2.
+- `Scene pause: <seconds>`: silence after every scene except the last, so visuals can breathe and a video reaches its target length without padding words (default `0`).
+- `End hold: <seconds>`: silence after the last word, e.g. `3` to leave room for a logo / call-to-action end card (default `0.45`).
 - `Captions`: `auto` (`on` when voiced, `off` when `Voice: none`), `on`, or `off`.
 - `Music`: `synth[:cosmic|warm|minimal]`, `<audio_path>`, or `none`. `Music level`: `-19` default when voiced, `-14` LUFS unvoiced. `Music lift`: `start-end` ranges (`+9 dB`).
 - `Sound effects`: `on` / `subtle` / `studio` or `off`. `## Sound` lines use `- <anchor>: <kind> [intensity] [duration_s] [pan=-1..1]` where `<anchor>` is `12.40`, `@s02+0.40`, or `@s05:iron[-0.50]` and `<kind>` is `whoosh`, `zoom`, `impact`, `boom`, `sub_drop`, `riser`, `rumble`, `chime`, `shimmer`, `pop`, `tick`, `pulse`, `tap`, or `air`.

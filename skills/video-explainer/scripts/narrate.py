@@ -4,11 +4,16 @@ Supports:
   Voice: none               (unvoiced mode; validates explicit scene durations, writes silent narration.wav)
   Voice: kokoro[:voice_id]  (local Kokoro-82M via HyperFrames, cached per scene, synced via Parakeet)
   Voice: gemini[:voice]     (cloud Gemini TTS via GEMINI_API_KEY, cached per scene, synced via Parakeet)
+  Voice: elevenlabs[:voice_id] (cloud ElevenLabs TTS via ELEVENLABS_API_KEY, cached per scene, synced via Parakeet;
+                            Voice model: defaults to eleven_multilingual_v2, Voice speed: 0.7-1.2)
+Timing settings (any voiced mode):
+  Scene pause: <seconds>    silence added after every scene except the last (lets visuals breathe; default 0)
+  End hold: <seconds>       silence after the last word, e.g. room for an end card (default 0.45)
   Voice: path/to/audio.m4a  (bring-your-own recording, aligned via Parakeet)"""
 import argparse, base64, hashlib, importlib.util, json, os, re, subprocess, sys, tempfile, urllib.error, urllib.request, wave
 
 import numpy as np
-from common import (FPS, SETTINGS_ENV, captions_enabled, die, energy_db, frames, hf_cmd, hf_env,
+from common import (FPS, SETTINGS_ENV, captions_enabled, die, elevenlabs_key, energy_db, frames, hf_cmd, hf_env,
                     parse_json_output, parse_script, probe, project_paths, read_wav_mono, resolve_voice,
                     run, setting, settings_key, silence_threshold, validate_scenes)
 
@@ -16,6 +21,8 @@ SR = 48000
 SAMPLES_PER_FRAME = SR // FPS   # 1600 exact samples per frame at 48 kHz / 30 fps
 API = "https://generativelanguage.googleapis.com/v1beta"
 GEMINI_TTS_MODEL = "gemini-3.8-flash-tts"
+ELEVENLABS_API = "https://api.elevenlabs.io/v1/text-to-speech"
+ELEVENLABS_MODEL = "eleven_multilingual_v2"
 _PARAKEET_READY = False
 _KOKORO_MODEL = None
 
@@ -189,7 +196,40 @@ def synth_gemini(text, voice_id, model, style_prompt, out_wav):
     die(f"Gemini TTS returned no audio: {json.dumps(payload)[:400]}")
 
 
-def trim_and_pad_scene(raw_audio, out_wav, is_last=False):
+def synth_elevenlabs(text, voice_id, model, speed, out_wav):
+    """ElevenLabs TTS -> mono WAV. The key comes from env or the settings .env file and is never printed."""
+    key = elevenlabs_key()
+    if not key:
+        die(f"Voice: elevenlabs needs ELEVENLABS_API_KEY in env or {SETTINGS_ENV}")
+    body = {
+        "text": text,
+        "model_id": model,
+        "voice_settings": {"stability": 0.5, "similarity_boost": 0.75, "style": 0.0, "use_speaker_boost": True,
+                           "speed": max(0.7, min(1.2, float(speed)))},
+    }
+    req = urllib.request.Request(
+        f"{ELEVENLABS_API}/{voice_id}?output_format=mp3_44100_128",
+        data=json.dumps(body).encode("utf-8"),
+        headers={"xi-api-key": key, "Content-Type": "application/json", "Accept": "audio/mpeg"},
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=120) as r:
+            audio = r.read()
+    except urllib.error.HTTPError as e:
+        detail = e.read().decode("utf-8", "replace")[:300]
+        die(f"ElevenLabs TTS failed (HTTP {e.code}) for voice {voice_id}: {detail}")
+    except urllib.error.URLError as e:
+        die(f"ElevenLabs TTS could not connect: {e.reason}")
+    if not audio:
+        die("ElevenLabs TTS returned no audio")
+    with tempfile.TemporaryDirectory() as tmp:
+        mp3 = os.path.join(tmp, "tts.mp3")
+        open(mp3, "wb").write(audio)
+        run(["ffmpeg", "-v", "error", "-y", "-i", mp3, "-vn", "-ac", "1", "-ar", str(SR), "-c:a", "pcm_s16le", out_wav])
+
+
+def trim_and_pad_scene(raw_audio, out_wav, is_last=False, tail_s=None):
     """Trim leading/trailing dead air, add crisp natural breath margins, and quantize to exact video frames."""
     with tempfile.TemporaryDirectory() as tmp:
         mono = os.path.join(tmp, "mono.wav")
@@ -207,7 +247,8 @@ def trim_and_pad_scene(raw_audio, out_wav, is_last=False):
     else:
         core = pcm
     lead = np.zeros(int(0.08 * SR), dtype=np.float32)
-    tail_s = 0.45 if is_last else 0.26
+    if tail_s is None:
+        tail_s = 0.45 if is_last else 0.26
     trail = np.zeros(int(tail_s * SR), dtype=np.float32)
     combined = np.concatenate([lead, core, trail])
     n_frames = max(15, int(np.ceil(len(combined) / SAMPLES_PER_FRAME)))
@@ -336,12 +377,15 @@ def main():
         print(f"Aligned {len(words)} words ({dur:.2f}s) -> {paths['words']} and {paths['transcript']}")
         return
 
-    # mode in ("kokoro", "gemini")
+    # mode in ("kokoro", "gemini", "elevenlabs")
     if not script["scenes"]:
         die("script.md has no rows under '## Scenes'")
     speed = float(setting(script, "voice speed", "1.0"))
     style_prompt = setting(script, "voice style", "")
-    model = setting(script, "voice model", GEMINI_TTS_MODEL)
+    model = setting(script, "voice model", ELEVENLABS_MODEL if mode == "elevenlabs" else GEMINI_TTS_MODEL)
+    # Why: speech alone sets the video length; these let the visuals breathe and leave room for an end card.
+    scene_pause = max(0.0, float(setting(script, "scene pause", "0") or 0))
+    end_hold = max(0.45, float(setting(script, "end hold", "0.45") or 0.45))
     cache_dir = os.path.join(paths["work"], "voice_cache")
     os.makedirs(cache_dir, exist_ok=True)
 
@@ -355,7 +399,9 @@ def main():
         text = script["narration"].get(sid, "").strip()
         is_last = idx == n_scenes - 1
         if text:
-            sig = json.dumps([mode, voice_val, speed, style_prompt if mode == "gemini" else "", model if mode == "gemini" else "", is_last, text])
+            tail_s = end_hold if is_last else 0.26 + scene_pause
+            sig = json.dumps([mode, voice_val, speed, style_prompt if mode == "gemini" else "", model if mode in ("gemini", "elevenlabs") else "", is_last, text]
+                             + ([round(tail_s, 3)] if (scene_pause or end_hold != 0.45) else []))
             h = hashlib.sha256(sig.encode()).hexdigest()[:16]
             c_wav = os.path.join(cache_dir, f"{sid}-{h}.wav")
             c_words = os.path.join(cache_dir, f"{sid}-{h}.words.json")
@@ -364,9 +410,11 @@ def main():
                     raw = os.path.join(tmp, "raw.wav")
                     if mode == "kokoro":
                         synth_kokoro(text, voice_val, speed, raw)
+                    elif mode == "elevenlabs":
+                        synth_elevenlabs(text, voice_val, model, speed, raw)
                     else:
                         synth_gemini(text, voice_val, model, style_prompt, raw)
-                    trim_and_pad_scene(raw, c_wav, is_last=is_last)
+                    trim_and_pad_scene(raw, c_wav, is_last=is_last, tail_s=tail_s)
             pcm, _ = read_wav_mono(c_wav)
             dur = len(pcm) / SR
             if not os.path.isfile(c_words):

@@ -97,17 +97,24 @@ SKILL_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SETTINGS_ENV = os.path.expanduser("~/.config/video-explainer/.env")
 
 
-def settings_key():
-    """Read Gemini API key from env or ~/.config/video-explainer/.env so it never enters chat."""
-    for var in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+def settings_key(names=("GEMINI_API_KEY", "GOOGLE_API_KEY")):
+    """Read an API key from env or ~/.config/video-explainer/.env so it never enters chat (Gemini by default)."""
+    for var in names:
         if os.environ.get(var):
             return os.environ[var].strip()
     if os.path.isfile(SETTINGS_ENV):
         for line in open(SETTINGS_ENV, encoding="utf-8"):
             k, _, v = line.strip().partition("=")
-            if k.strip() in ("GEMINI_API_KEY", "GOOGLE_API_KEY") and v.strip():
+            if k.strip() in names and v.strip():
                 return v.strip().strip("'\"")
     return None
+
+
+ELEVENLABS_DEFAULT_VOICE = "21m00Tcm4TlvDq8ikWAM"   # premade "Rachel"; pick your own with Voice: elevenlabs:<voice_id>
+
+
+def elevenlabs_key():
+    return settings_key(("ELEVENLABS_API_KEY", "XI_API_KEY"))
 
 
 def die(msg):
@@ -572,7 +579,7 @@ def resolve_aspect(script_data):
 
 
 def resolve_voice(script_data, project_root=None):
-    """Return ('none'|'kokoro'|'gemini'|'file', value) from Voice: setting."""
+    """Return ('none'|'kokoro'|'gemini'|'elevenlabs'|'file', value) from Voice: setting."""
     raw = setting(script_data, "voice")
     if raw is None:
         return ("kokoro", "af_heart") if script_data["narration"] else ("none", None)
@@ -588,6 +595,10 @@ def resolve_voice(script_data, project_root=None):
         return ("gemini", "Kore")
     if low.startswith("gemini:"):
         return ("gemini", val.split(":", 1)[1].strip() or "Kore")
+    if low in ("elevenlabs", "eleven"):
+        return ("elevenlabs", ELEVENLABS_DEFAULT_VOICE)
+    if low.startswith(("elevenlabs:", "eleven:")):
+        return ("elevenlabs", val.split(":", 1)[1].strip() or ELEVENLABS_DEFAULT_VOICE)
     path = os.path.expanduser(val)
     if project_root and not os.path.isabs(path):
         path = os.path.join(project_root, path)
